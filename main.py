@@ -6,6 +6,7 @@ import asyncio
 import io
 import random
 import html
+import hashlib
 from datetime import datetime, timedelta
 from pypdf import PdfReader
 from telegram import (
@@ -70,6 +71,9 @@ CHECK_ANSWER_CACHE = {}
 TRENDING_CACHE = {}
 INTERVIEW_SESSION = {}
 LAST_BROADCAST_DATA = {}
+QUIZ_ARCHIVE_CHANNEL_ID = os.environ.get("QUIZ_CHANNEL_ID", "").strip()
+PROCESSED_QUIZ_QUERIES = set()
+UPLOADED_QUIZ_SIGNATURES = set()
 
 # ओनर का नाम और क्लिकेबल प्रोफाइल लिंक
 OWNER_DISPLAY_NAME = "𝚾 𝚫 𝚬 𝚸 · ༎🥀"
@@ -416,8 +420,18 @@ def generate_single_quiz_batch(subj: str, count: int, batch_index: int = 0) -> l
 async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    cnt = int(query.data.replace("quizcnt_", ""))
     user_id = query.from_user.id
+
+    if not is_authorized(user_id):
+        return
+
+    if query.id in PROCESSED_QUIZ_QUERIES:
+        return
+    PROCESSED_QUIZ_QUERIES.add(query.id)
+    if len(PROCESSED_QUIZ_QUERIES) > 5000:
+        PROCESSED_QUIZ_QUERIES.clear()
+
+    cnt = int(query.data.replace("quizcnt_", ""))
     subj = USER_QUIZ_SELECTIONS.get(user_id, {}).get("sub", "सामान्य अध्ययन")
 
     status_msg = await query.message.reply_text("⏳ [■□□□□□□□□□] 10% UPSC टेस्ट डेस्क प्रारंभ हो रहा है...")
@@ -454,7 +468,7 @@ async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_T
 
         await status_msg.edit_text("⏳ [■■■■■■■■■□] 95% विजन IAS ऑनलाइन टेस्ट पोर्टल असेंबल हो रहा है...")
 
-        test_id = f"{int(time.time()) % 100000}"
+        test_id = f"{int(time.time()) % 100000}{random.randint(10, 99)}"
         portal_html = build_vision_ias_interactive_portal(subj, test_id, len(all_questions), all_questions)
 
         filename = f"UPSC_Mock_{len(all_questions)}Q_{test_id}.html"
@@ -463,21 +477,42 @@ async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_T
 
         await status_msg.edit_text("⏳ [■■■■■■■■■■] 100% ऑनलाइन टेस्ट पोर्टल तैयार!")
 
+        quiz_caption = (
+            f"🎯 <b>UPSC CSE ऑनलाइन टेस्ट पोर्टल तैयार!</b>\n\n"
+            f"📚 <b>विषय:</b> <code>{subj}</code>\n"
+            f"📝 <b>कुल प्रश्न:</b> <code>{len(all_questions)} MCQs (1,00,000+ बैंक, शून्य दोहराव)</code>\n"
+            f"⏱ <b>सुविधाएं:</b> लाइव टाइमर, OMR पैलेट ग्रिड, तत्काल प्राप्तांक व 50% वाटरमार्क PDF\n\n"
+            f"👤 <b>संरक्षक:</b> {OWNER_CLICKABLE_LINK}\n"
+            f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
+        )
+
         with open(filename, "rb") as doc:
             await context.bot.send_document(
                 chat_id=user_id,
                 document=doc,
                 filename=filename,
-                caption=(
-                    f"🎯 <b>UPSC CSE ऑनलाइन टेस्ट पोर्टल तैयार!</b>\n\n"
-                    f"📚 <b>विषय:</b> <code>{subj}</code>\n"
-                    f"📝 <b>कुल प्रश्न:</b> <code>{len(all_questions)} MCQs (1,00,000+ बैंक, शून्य दोहराव)</code>\n"
-                    f"⏱ <b>सुविधाएं:</b> लाइव टाइमर, OMR पैलेट ग्रिड, तत्काल प्राप्तांक व 50% वाटरमार्क PDF\n\n"
-                    f"👤 <b>संरक्षक:</b> {OWNER_CLICKABLE_LINK}\n"
-                    f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
-                ),
+                caption=quiz_caption,
                 parse_mode=ParseMode.HTML
             )
+
+        quiz_sig = hashlib.sha256(portal_html.encode("utf-8")).hexdigest()
+        if QUIZ_ARCHIVE_CHANNEL_ID and quiz_sig not in UPLOADED_QUIZ_SIGNATURES:
+            UPLOADED_QUIZ_SIGNATURES.add(quiz_sig)
+            if len(UPLOADED_QUIZ_SIGNATURES) > 5000:
+                UPLOADED_QUIZ_SIGNATURES.clear()
+            try:
+                target_channel = int(QUIZ_ARCHIVE_CHANNEL_ID) if QUIZ_ARCHIVE_CHANNEL_ID.lstrip("-").isdigit() else QUIZ_ARCHIVE_CHANNEL_ID
+                with open(filename, "rb") as archive_doc:
+                    await context.bot.send_document(
+                        chat_id=target_channel,
+                        document=archive_doc,
+                        filename=filename,
+                        caption=quiz_caption,
+                        parse_mode=ParseMode.HTML
+                    )
+            except Exception:
+                pass
+
         if os.path.exists(filename):
             os.remove(filename)
         await status_msg.delete()
