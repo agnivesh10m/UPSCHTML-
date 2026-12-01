@@ -33,6 +33,7 @@ from database import (
     add_vip_user, remove_vip_user, get_user_full_info, save_to_archive,
     get_archive_by_key, clear_archive_by_key, get_all_user_ids, get_all_users_detailed
 )
+import ai_engine as _ai_engine_mod
 from ai_engine import (
     call_gemini_safely, call_gemini_multimodal_inline,
     call_gemini_audio_transcribe, download_audio_stream
@@ -41,6 +42,39 @@ from html_builder import (
     build_standalone_master_html, build_vision_ias_interactive_portal,
     clean_all_markdown_and_fix_content
 )
+
+# ================= गहन विश्लेषण हेतु Pro मॉडल प्राथमिकता (बिना ai_engine.py बदले) =================
+def _pro_first_priority_rank(model_name: str):
+    low = model_name.lower()
+    ver_match = re.search(r'(\d+(?:\.\d+)?)', low)
+    ver = float(ver_match.group(1)) if ver_match else 0.0
+    if "pro" in low and "exp" not in low and "vision" not in low:
+        return (0, -ver, low)
+    if "pro" in low:
+        return (1, -ver, low)
+    if "flash" in low and "lite" not in low and "8b" not in low:
+        return (2, -ver, low)
+    if "flash" in low:
+        return (3, -ver, low)
+    return (4, -ver, low)
+
+try:
+    if hasattr(_ai_engine_mod, "_model_priority_rank"):
+        _ai_engine_mod._model_priority_rank = _pro_first_priority_rank
+    if hasattr(_ai_engine_mod, "_LIVE_MODEL_CACHE") and isinstance(_ai_engine_mod._LIVE_MODEL_CACHE, dict):
+        _ai_engine_mod._LIVE_MODEL_CACHE.clear()
+    if hasattr(_ai_engine_mod, "FALLBACK_MODELS") and isinstance(_ai_engine_mod.FALLBACK_MODELS, list):
+        _ai_engine_mod.FALLBACK_MODELS[:] = [
+            "gemini-3.1-pro-preview",
+            "gemini-2.5-pro",
+            "gemini-pro-latest",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.0-flash",
+        ]
+except Exception:
+    pass
 
 WAITING_CONTACT_MSG = 1
 WAITING_BROADCAST_MSG = 2
@@ -98,8 +132,9 @@ def ensure_auth(handler_func):
         user = update.effective_user
         if not user:
             return
-        register_user(user.id, user.username, user.first_name)
-        if not is_authorized(user.id):
+        await asyncio.to_thread(register_user, user.id, user.username, user.first_name)
+        authorized = await asyncio.to_thread(is_authorized, user.id)
+        if not authorized:
             user_link = get_tg_user_link(user.id, user.first_name or "साथी")
             msg = (
                 f"👋 <b>नमस्ते {user_link}!</b>\n\n"
@@ -115,8 +150,8 @@ def ensure_auth(handler_func):
                 f"👉 <b>सब्सक्रिप्शन सक्रिय करवाने हेतु नीचे दिए बटन से {OWNER_CLICKABLE_LINK} से संपर्क करें:</b>"
             )
             await update.effective_message.reply_text(
-                msg, 
-                parse_mode=ParseMode.HTML, 
+                msg,
+                parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
                 reply_markup=get_free_user_access_markup(user.id)
             )
@@ -132,16 +167,11 @@ async def copy_id_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ================= START & HELP =================
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    register_user(user.id, user.username, user.first_name)
+    await asyncio.to_thread(register_user, user.id, user.username, user.first_name)
     user_link = get_tg_user_link(user.id, user.first_name or "साथी")
-    
-    user_row, _ = get_user_full_info(user.id)
-    is_vip = 0
-    exp_dt = None
-    if user_row:
-        _, _, _, is_vip, exp_dt, _ = user_row
 
-    if not is_authorized(user.id):
+    authorized = await asyncio.to_thread(is_authorized, user.id)
+    if not authorized:
         msg = (
             f"👋 <b>नमस्ते {user_link}!</b>\n\n"
             "📚 <b>UPSC CIVIL SERVICES PORTAL</b>\n"
@@ -166,6 +196,8 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         plan_header = f"👑 <b>प्रशासनिक संरक्षक कंट्रोल सक्रिय ({OWNER_CLICKABLE_LINK})</b>\n"
         validity_info = "⏳ <b>प्लान स्थिति:</b> ✅ असीमित / लाइफटाइम व्यवस्थापक एक्सेस\n"
     else:
+        user_row, _ = await asyncio.to_thread(get_user_full_info, user.id)
+        exp_dt = user_row[4] if user_row else None
         now_ist = get_ist_now()
         plan_header = "⭐ <b>प्रीमियम यूपीएससी डेस्क सक्रिय</b>\n"
         if exp_dt:
@@ -216,10 +248,11 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    register_user(user.id, user.username, user.first_name)
+    await asyncio.to_thread(register_user, user.id, user.username, user.first_name)
     user_link = get_tg_user_link(user.id, user.first_name or "साथी")
 
-    if not is_authorized(user.id):
+    authorized = await asyncio.to_thread(is_authorized, user.id)
+    if not authorized:
         await update.message.reply_text(
             f"👋 <b>नमस्ते {user_link}!</b>\n\n"
             "⚠️ आप वर्तमान में निःशुल्क सदस्य हैं। किसी भी फीचर का उपयोग करने के लिए प्रीमियम सब्सक्रिप्शन अनिवार्य है।\n\n"
@@ -296,6 +329,10 @@ async def handle_quiz_gs_choice(update: Update, context: ContextTypes.DEFAULT_TY
     data = query.data
     user_id = query.from_user.id
 
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
     if data == "quizgs_1":
         USER_QUIZ_SELECTIONS[user_id] = {"gs": "GS-1"}
         keyboard = [
@@ -340,6 +377,10 @@ async def handle_quiz_sub_choice(update: Update, context: ContextTypes.DEFAULT_T
     data = query.data
     user_id = query.from_user.id
 
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
     if data == "quiz_back_gs":
         await quiz_cmd(update, context)
         return
@@ -357,6 +398,8 @@ async def handle_quiz_sub_choice(update: Update, context: ContextTypes.DEFAULT_T
         "quizsub_scitech": "विज्ञान एवं प्रौद्योगिकी, रक्षा व अंतरिक्ष",
         "quizsub_security": "आंतरिक सुरक्षा व आपदा प्रबंधन"
     }
+    if user_id not in USER_QUIZ_SELECTIONS:
+        USER_QUIZ_SELECTIONS[user_id] = {"gs": "GS-1"}
     USER_QUIZ_SELECTIONS[user_id]["sub"] = sub_map.get(data, "सामान्य अध्ययन")
 
     keyboard = [
@@ -400,16 +443,18 @@ def generate_single_quiz_batch(subj: str, count: int, batch_index: int = 0) -> l
 कार्य: ठीक {count} अत्यंत कठिन, मानक एवं कथन-आधारित बहुविकल्पीय प्रश्न (MCQs) तैयार करें।
 
 अनिवार्य नियम:
-1. प्रश्न The Hindu, Indian Express, PIB व Vision IAS के पैटर्न पर हों।
-2. शून्य पुनरावृत्ति।
-3. केवल और केवल शुद्ध JSON Array आउटपुट दें:
+1. प्रश्न The Hindu, Indian Express, PIB, Vision IAS एवं Drishti IAS के सर्वोच्च मानक पैटर्न पर हों (कथन 1, 2, 3 तथा "केवल एक युग्म / केवल दो युग्म" शैली शामिल करें)।
+2. प्रत्येक प्रश्न के "topic" क्षेत्र में संबंधित आधिकारिक UPSC सिलेबस माइक्रो-टॉपिक स्पष्ट लिखें (जैसे "{subj} | आधिकारिक सिलेबस उप-विषय")।
+3. प्रत्येक प्रश्न की "solution" में आधिकारिक स्रोत (NCERT / Laxmikanth / PIB / Vision IAS / Drishti IAS), प्रत्येक कथन की अलग-अलग गहरी व्याख्या तथा यदि विगत वर्ष (PYQ) से संबंधित हो तो वास्तविक वर्ष का उल्लेख अवश्य करें।
+4. शून्य पुनरावृत्ति।
+5. केवल और केवल शुद्ध JSON Array आउटपुट दें:
 [
   {{
-    "topic": "{subj}",
+    "topic": "{subj} | सिलेबस माइक्रो-टॉपिक",
     "text": "1. प्रश्न का विवरण व 2-3 विश्लेषणात्मक कथन...",
     "options": ["(a) केवल 1", "(b) केवल 2", "(c) 1 और 2 दोनों", "(d) न तो 1, न ही 2"],
     "correctAnswer": 2,
-    "solution": "<b>व्याख्या:</b> स्रोत सहित प्रामाणिक 2-3 पंक्तियों की आधिकारिक व्याख्या।"
+    "solution": "<b>व्याख्या:</b> आधिकारिक स्रोत सहित प्रत्येक कथन की प्रामाणिक व गहरी व्याख्या (संबंधित PYQ वर्ष संदर्भ सहित)।"
   }}
 ]
 नोट: correctAnswer 0, 1, 2 या 3 हो। भाषा शुद्ध हिंदी रखें।
@@ -422,7 +467,8 @@ async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_T
     await query.answer()
     user_id = query.from_user.id
 
-    if not is_authorized(user_id):
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
         return
 
     if query.id in PROCESSED_QUIZ_QUERIES:
@@ -433,40 +479,60 @@ async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_T
 
     cnt = int(query.data.replace("quizcnt_", ""))
     subj = USER_QUIZ_SELECTIONS.get(user_id, {}).get("sub", "सामान्य अध्ययन")
+    est_time = "2 से 4 मिनट" if cnt == 50 else "4 से 7 मिनट"
 
-    status_msg = await query.message.reply_text("⏳ [■□□□□□□□□□] 10% UPSC टेस्ट डेस्क प्रारंभ हो रहा है...")
+    status_msg = await query.message.reply_text(
+        f"⏳ [■□□□□□□□□□] 10% <b>UPSC टेस्ट डेस्क प्रारंभ हो रहा है...</b>\n\n"
+        f"📚 <b>विषय:</b> <code>{subj}</code> ({cnt} प्रश्न)\n"
+        f"⏱ <b>अनुमानित समय:</b> कृपया लगभग <b>{est_time}</b> धैर्यपूर्वक प्रतीक्षा करें।\n"
+        f"<i>(Vision IAS एवं Drishti IAS मानकों पर गहन कथन-आधारित प्रश्न व व्याख्या संकलित की जा रही है...)</i>",
+        parse_mode=ParseMode.HTML
+    )
 
     try:
         all_questions = []
         if cnt == 50:
-            await status_msg.edit_text("⏳ [■■■□□□□□□□] 35% 1 लाख+ बैंक से 50 कठिन प्रश्नों का संश्लेषण जारी...")
+            await status_msg.edit_text(
+                f"⏳ [■■■□□□□□□□] 35% 1 लाख+ बैंक से 50 कठिन प्रश्नों का गहन संश्लेषण जारी...\n"
+                f"<i>(अनुमानित समय: लगभग {est_time} — कृपया प्रतीक्षा करें)</i>",
+                parse_mode=ParseMode.HTML
+            )
             q_batch = await asyncio.to_thread(generate_single_quiz_batch, subj, 50, 0)
             if not q_batch or len(q_batch) < 15:
-                await status_msg.edit_text("⏳ [■■■■■□□□□□] 55% प्रश्नों का बैकअप संश्लेषण जारी...")
+                await status_msg.edit_text("⏳ [■■■■■□□□□□] 55% प्रश्नों का उच्च-स्तरीय बैकअप संश्लेषण जारी...")
                 b1 = await asyncio.to_thread(generate_single_quiz_batch, subj, 25, 1)
                 b2 = await asyncio.to_thread(generate_single_quiz_batch, subj, 25, 2)
                 all_questions = b1 + b2
             else:
                 all_questions = q_batch
         else:
-            await status_msg.edit_text("⏳ [■■■□□□□□□□] 30% बैच 1/2: प्रथम 50 प्रश्नों का संश्लेषण जारी...")
+            await status_msg.edit_text(
+                f"⏳ [■■■□□□□□□□] 30% बैच 1/2: प्रथम 50 कठिन प्रश्नों का गहन संश्लेषण जारी...\n"
+                f"<i>(अनुमानित समय: लगभग {est_time} — कृपया धैर्यपूर्वक प्रतीक्षा करें)</i>",
+                parse_mode=ParseMode.HTML
+            )
             b1 = await asyncio.to_thread(generate_single_quiz_batch, subj, 50, 1)
-            await status_msg.edit_text("⏳ [■■■■■■□□□□] 65% बैच 2/2: द्वितीय 50 प्रश्नों का संश्लेषण जारी...")
+            await status_msg.edit_text(
+                f"⏳ [■■■■■■□□□□] 65% बैच 2/2: द्वितीय 50 कठिन प्रश्नों का गहन संश्लेषण जारी...\n"
+                f"<i>(बस कुछ ही क्षणों में आपका 100 प्रश्नों का पोर्टल तैयार होने वाला है...)</i>",
+                parse_mode=ParseMode.HTML
+            )
             b2 = await asyncio.to_thread(generate_single_quiz_batch, subj, 50, 2)
             all_questions = b1 + b2
 
         if not all_questions:
             raise Exception("प्रश्नों की संरचना संकलित नहीं हो सकी।")
 
-        await status_msg.edit_text("⏳ [■■■■■■■■□□] 85% प्रश्नों की उत्तर कुंजी व नंबरिंग व्यवस्थित हो रही है...")
+        await status_msg.edit_text("⏳ [■■■■■■■■□□] 85% प्रश्नों की उत्तर कुंजी, सिलेबस टैग व नंबरिंग व्यवस्थित हो रही है...")
 
         for idx, q in enumerate(all_questions):
             q_text = q.get("text", "")
             q_text = re.sub(r'^\d+\.\s*', '', q_text).strip()
             q["text"] = f"{idx + 1}. {q_text}"
-            q["topic"] = subj
+            if not q.get("topic"):
+                q["topic"] = subj
 
-        await status_msg.edit_text("⏳ [■■■■■■■■■□] 95% विजन IAS ऑनलाइन टेस्ट पोर्टल असेंबल हो रहा है...")
+        await status_msg.edit_text("⏳ [■■■■■■■■■□] 95% विजन IAS एवं दृष्टि IAS ऑनलाइन टेस्ट पोर्टल असेंबल हो रहा है...")
 
         test_id = f"{int(time.time()) % 100000}{random.randint(10, 99)}"
         portal_html = build_vision_ias_interactive_portal(subj, test_id, len(all_questions), all_questions)
@@ -481,6 +547,7 @@ async def handle_quiz_cnt_choice(update: Update, context: ContextTypes.DEFAULT_T
             f"🎯 <b>UPSC CSE ऑनलाइन टेस्ट पोर्टल तैयार!</b>\n\n"
             f"📚 <b>विषय:</b> <code>{subj}</code>\n"
             f"📝 <b>कुल प्रश्न:</b> <code>{len(all_questions)} MCQs (1,00,000+ बैंक, शून्य दोहराव)</code>\n"
+            f"🏆 <b>मानक पैटर्न एवं स्रोत:</b> Vision IAS | Drishti IAS | The Hindu | PIB\n"
             f"⏱ <b>सुविधाएं:</b> लाइव टाइमर, OMR पैलेट ग्रिड, तत्काल प्राप्तांक व 50% वाटरमार्क PDF\n\n"
             f"👤 <b>संरक्षक:</b> {OWNER_CLICKABLE_LINK}\n"
             f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
@@ -525,7 +592,7 @@ async def interview_flow_start(update: Update, context: ContextTypes.DEFAULT_TYP
     user = update.effective_user
     user_id = user.id
 
-    daf = get_user_daf(user_id)
+    daf = await asyncio.to_thread(get_user_daf, user_id)
     if not daf or not daf[0]:
         await update.message.reply_text(
             f"🏛 <b>UPSC साक्षात्कार बोर्ड (Personality Test - DAF Entry)</b>\n\n"
@@ -651,7 +718,7 @@ async def handle_daf_attempt_step(update: Update, context: ContextTypes.DEFAULT_
     opt = context.user_data.get("daf_optional", "सामान्य अध्ययन")
     hobby = context.user_data.get("daf_hobby", "अध्ययन")
 
-    save_user_daf(user_id, name, state, dist, vill, college, stream, status, opt, hobby, attempt_txt)
+    await asyncio.to_thread(save_user_daf, user_id, name, state, dist, vill, college, stream, status, opt, hobby, attempt_txt)
 
     reply_kb = [
         ["⚡ 1 प्रश्न (क्विक टेस्ट - 25 अंक)"],
@@ -686,7 +753,7 @@ async def handle_daf_qcount_step(update: Update, context: ContextTypes.DEFAULT_T
         cnt = 1
         max_m = 25
 
-    daf = get_user_daf(user_id)
+    daf = await asyncio.to_thread(get_user_daf, user_id)
     INTERVIEW_SESSION[user_id] = {
         "total": cnt,
         "max_marks": max_m,
@@ -888,13 +955,21 @@ async def mains_special_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("✨ नए संभावित मॉडल प्रश्न (New Expected)", callback_data="mq_type_new")],
         [InlineKeyboardButton("🔙 वापस जाएँ (Back)", callback_data="root_back")]
     ]
-    await update.message.reply_text("✍️ <b>UPSC मुख्य परीक्षा (Mains) अभ्यास:</b>\nआप 2013 से 2026 के वास्तविक PYQs देखना चाहते हैं या नए मॉडल प्रश्न?", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    if update.callback_query:
+        await update.callback_query.message.edit_text("✍️ <b>UPSC मुख्य परीक्षा (Mains) अभ्यास:</b>\nआप 2013 से 2026 के वास्तविक PYQs देखना चाहते हैं या नए मॉडल प्रश्न?", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text("✍️ <b>UPSC मुख्य परीक्षा (Mains) अभ्यास:</b>\nआप 2013 से 2026 के वास्तविक PYQs देखना चाहते हैं या नए मॉडल प्रश्न?", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
 
 async def handle_mains_type_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    q_type = query.data.replace("mq_type_", "")
     user_id = query.from_user.id
+
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
+    q_type = query.data.replace("mq_type_", "")
     MAINS_SELECTIONS[user_id] = {"q_type": q_type}
 
     keyboard = [
@@ -910,13 +985,19 @@ async def handle_mains_gs_choice(update: Update, context: ContextTypes.DEFAULT_T
     query = update.callback_query
     await query.answer()
     data = query.data
+    user_id = query.from_user.id
+
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
 
     if data == "mains_back_root":
         await mains_special_cmd(update, context)
         return
 
     gs_num = data.replace("mq_gs_", "")
-    user_id = query.from_user.id
+    if user_id not in MAINS_SELECTIONS:
+        MAINS_SELECTIONS[user_id] = {"q_type": "new"}
     MAINS_SELECTIONS[user_id]["gs"] = gs_num
     is_pyq = (MAINS_SELECTIONS[user_id].get("q_type") == "pyq")
 
@@ -939,31 +1020,46 @@ async def handle_mains_cnt_choice(update: Update, context: ContextTypes.DEFAULT_
     data = query.data
     user_id = query.from_user.id
 
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
     cnt_raw = data.replace("mq_cnt_", "")
     sel = MAINS_SELECTIONS.get(user_id, {"q_type": "new", "gs": "2"})
     is_pyq = (sel.get("q_type") == "pyq")
     gs_paper = f"सामान्य अध्ययन - {sel.get('gs')}"
+    est_time = "5 से 8 मिनट" if (is_pyq and cnt_raw == "all") else "2 से 4 मिनट"
 
-    wait_m = await query.message.reply_text("⏳ [■■□□□□□□□□] 20% UPSC मुख्य परीक्षा प्रश्न बैंक से डेटा संकलन प्रारंभ...")
+    wait_m = await query.message.reply_text(
+        f"⏳ [■■□□□□□□□□] 20% <b>UPSC मुख्य परीक्षा प्रश्न बैंक से गहन डेटा संकलन प्रारंभ...</b>\n"
+        f"⏱ <b>अनुमानित समय:</b> कृपया लगभग <b>{est_time}</b> धैर्यपूर्वक प्रतीक्षा करें।\n"
+        f"<i>(वर्ष टैगिंग, आधिकारिक सिलेबस माइक्रो-टॉपिक एवं Vision IAS / Drishti IAS स्तर का टॉपर उत्तर ढांचा तैयार हो रहा है...)</i>",
+        parse_mode=ParseMode.HTML
+    )
 
     try:
         combined_text = ""
         if is_pyq and cnt_raw == "all":
-            await wait_m.edit_text("⏳ [■■■■□□□□□□] 40% भाग 1/3: वर्ष 2026 से 2022 तक के PYQs का संकलन जारी...")
+            await wait_m.edit_text(
+                f"⏳ [■■■■□□□□□□] 40% भाग 1/3: वर्ष 2026 से 2022 तक के PYQs का गहन संकलन जारी...\n"
+                f"<i>(अनुमानित समय: {est_time})</i>",
+                parse_mode=ParseMode.HTML
+            )
             p1 = f"""
 आप संघ लोक सेवा आयोग (UPSC) मुख्य परीक्षा के मुख्य परीक्षक हैं।
-विषय: {gs_paper} के वर्ष 2026, 2025, 2024, 2023 एवं 2022 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण संकलन करें।
+विषय: {gs_paper} के वर्ष 2026, 2025, 2024, 2023 एवं 2022 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण व अत्यंत गहरा संकलन करें।
 
-अनिवार्य निर्देश (वर्ष टैगिंग व प्रश्न कार्ड):
-1. प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष और अंक अनिवार्य रूप से इस सटीक प्रारूप में लिखें:
+अनिवार्य निर्देश (नेविगेशन हेडिंग्स, वर्ष टैगिंग, सिलेबस टैग व प्रश्न कार्ड):
+1. इस खंड की शुरुआत मुख्य Markdown हेडिंग `## वर्ष 2026 से 2022 के आधिकारिक PYQs ({gs_paper})` से करें और प्रत्येक वर्ष के लिए `### वर्ष YYYY — प्रमुख मुख्य परीक्षा प्रश्न` का प्रयोग करें।
+2. प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष और अंक अनिवार्य रूप से इस सटीक प्रारूप में लिखें:
    [UPSC CSE (वास्तविक वर्ष) | GS {sel.get('gs')} | 15 अंक]
    उदा. [UPSC CSE 2023 | GS {sel.get('gs')} | 15 अंक]
-2. प्रश्न को अलग पंक्ति में स्पष्ट लिखें:
-   प्रश्न: "यहाँ पूरा प्रश्न लिखें..."
-3. पाठ्यक्रम संदर्भ: संबंधित आधिकारिक सिलेबस माइक्रो-टॉपिक स्पष्ट मेंशन करें।
-4. विस्तृत 4-स्तरीय टॉपर उत्तर ढांचा:
+3. प्रश्न को अलग पंक्ति में स्पष्ट लिखें:
+   प्रश्न: "यहाँ पूरा आधिकारिक प्रश्न लिखें..."
+4. **आधिकारिक पाठ्यक्रम (Syllabus) टैग:** `[GS-{sel.get('gs')} | संबंधित आधिकारिक UPSC सिलेबस माइक्रो-टॉपिक]` अनिवार्य रूप से लिखें।
+5. विस्तृत 4-स्तरीय टॉपर उत्तर ढांचा (Vision IAS एवं Drishti IAS स्तर की गहराई — संवैधानिक अनुच्छेद, समितियां, केस लॉ व डेटा सहित):
    - 📌 भूमिका (Introduction)
-   - 📊 मुख्य भाग (Body): 3 स्पष्ट विश्लेषणात्मक उप-शीर्षक
+   - 📊 मुख्य भाग (Body): 3 स्पष्ट विश्लेषणात्मक उप-शीर्षक व बिंदुवार गहरी व्याख्या
    - 🚀 आगे की राह (Way Forward)
    - ⚖️ संतुलित प्रशासनिक निष्कर्ष
 
@@ -971,23 +1067,27 @@ async def handle_mains_cnt_choice(update: Update, context: ContextTypes.DEFAULT_
 """
             r1 = await asyncio.to_thread(call_gemini_safely, p1)
 
-            await wait_m.edit_text("⏳ [■■■■■■□□□□] 65% भाग 2/3: वर्ष 2021 से 2017 तक के PYQs का संकलन जारी...")
+            await wait_m.edit_text("⏳ [■■■■■■□□□□] 65% भाग 2/3: वर्ष 2021 से 2017 तक के PYQs का गहन संकलन जारी...")
             p2 = f"""
-विषय: {gs_paper} के वर्ष 2021, 2020, 2019, 2018 एवं 2017 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण संकलन करें।
-प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष अनिवार्य रूप से लिखें:
-[UPSC CSE (वास्तविक वर्ष) | GS {sel.get('gs')} | 15 अंक]
-प्रश्न: "यहाँ पूरा प्रश्न लिखें..."
-ढांचा: पाठ्यक्रम संदर्भ, 📌 भूमिका, 📊 मुख्य भाग, 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष। केवल शुद्ध हिंदी में लिखें।
+विषय: {gs_paper} के वर्ष 2021, 2020, 2019, 2018 एवं 2017 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण व गहन संकलन करें।
+अनिवार्य नियम:
+- खंड की शुरुआत `## वर्ष 2021 से 2017 के आधिकारिक PYQs ({gs_paper})` से करें और प्रत्येक वर्ष के लिए `### वर्ष YYYY` लिखें।
+- प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष अनिवार्य रूप से लिखें: [UPSC CSE (वास्तविक वर्ष) | GS {sel.get('gs')} | 15 अंक]
+- प्रश्न: "यहाँ पूरा आधिकारिक प्रश्न लिखें..."
+- आधिकारिक सिलेबस टैग: `[GS-{sel.get('gs')} | संबंधित आधिकारिक सिलेबस माइक्रो-टॉपिक]`
+- विस्तृत 4-स्तरीय टॉपर उत्तर ढांचा: 📌 भूमिका, 📊 मुख्य भाग (3 उप-शीर्षक, डेटा/अनुच्छेद/समितियों सहित), 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष। केवल शुद्ध हिंदी में लिखें।
 """
             r2 = await asyncio.to_thread(call_gemini_safely, p2)
 
-            await wait_m.edit_text("⏳ [■■■■■■■■□□] 85% भाग 3/3: वर्ष 2016 से 2013 तक के PYQs का संकलन जारी...")
+            await wait_m.edit_text("⏳ [■■■■■■■■□□] 85% भाग 3/3: वर्ष 2016 से 2013 तक के PYQs का गहन संकलन जारी...")
             p3 = f"""
-विषय: {gs_paper} के वर्ष 2016, 2015, 2014 एवं 2013 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण संकलन करें।
-प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष अनिवार्य रूप से लिखें:
-[UPSC CSE (वास्तविक वर्ष) | GS {sel.get('gs')} | 15 अंक]
-प्रश्न: "यहाँ पूरा प्रश्न लिखें..."
-ढांचा: पाठ्यक्रम संदर्भ, 📌 भूमिका, 📊 मुख्य भाग, 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष। केवल शुद्ध हिंदी में लिखें।
+विषय: {gs_paper} के वर्ष 2016, 2015, 2014 एवं 2013 के सभी प्रमुख आधिकारिक प्रश्नों का संपूर्ण व गहन संकलन करें।
+अनिवार्य नियम:
+- खंड की शुरुआत `## वर्ष 2016 से 2013 के आधिकारिक PYQs ({gs_paper})` से करें और प्रत्येक वर्ष के लिए `### वर्ष YYYY` लिखें।
+- प्रत्येक प्रश्न के ऊपर वास्तविक वर्ष अनिवार्य रूप से लिखें: [UPSC CSE (वास्तविक वर्ष) | GS {sel.get('gs')} | 15 अंक]
+- प्रश्न: "यहाँ पूरा आधिकारिक प्रश्न लिखें..."
+- आधिकारिक सिलेबस टैग: `[GS-{sel.get('gs')} | संबंधित आधिकारिक सिलेबस माइक्रो-टॉपिक]`
+- विस्तृत 4-स्तरीय टॉपर उत्तर ढांचा: 📌 भूमिका, 📊 मुख्य भाग (3 उप-शीर्षक, डेटा/अनुच्छेद/समितियों सहित), 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष। केवल शुद्ध हिंदी में लिखें।
 """
             r3 = await asyncio.to_thread(call_gemini_safely, p3)
             combined_text = f"{r1}\n\n<hr style='border:2px solid #0284c7; margin:30px 0;'>\n\n{r2}\n\n<hr style='border:2px solid #0284c7; margin:30px 0;'>\n\n{r3}"
@@ -995,23 +1095,29 @@ async def handle_mains_cnt_choice(update: Update, context: ContextTypes.DEFAULT_
 
         else:
             cnt_desc = f"{cnt_raw} प्रश्न"
-            await wait_m.edit_text(f"⏳ [■■■■■■□□□□] 60% {gs_paper} के {cnt_desc} उत्तर-लेखन मॉड्यूल का संश्लेषण जारी...")
+            await wait_m.edit_text(
+                f"⏳ [■■■■■■□□□□] 60% {gs_paper} के {cnt_desc} उत्तर-लेखन मॉड्यूल का गहन संश्लेषण जारी...\n"
+                f"<i>(अनुमानित समय: {est_time})</i>",
+                parse_mode=ParseMode.HTML
+            )
             
             tag_rule = f"[UPSC CSE (आधिकारिक वर्ष) | GS {sel.get('gs')} | 15 अंक] (उदा. [UPSC CSE 2021 | GS {sel.get('gs')} | 15 अंक])" if is_pyq else f"[संभावित मॉडल प्रश्न 2027 | GS {sel.get('gs')} | 15 अंक]"
             
             p_single = f"""
 आप UPSC मुख्य परीक्षा के शीर्ष विशेषज्ञ हैं।
-विषय: {gs_paper} के {cnt_desc} उच्च-स्तरीय उत्तर-लेखन मॉड्यूल तैयार करें।
+विषय: {gs_paper} के {cnt_desc} उच्च-स्तरीय एवं अत्यंत विस्तृत उत्तर-लेखन मॉड्यूल तैयार करें।
 
-सख्त निर्देश (वर्ष व प्रश्न की स्पष्टता):
-1. प्रत्येक प्रश्न के ऊपर टैग इस प्रारूप में लिखें:
+सख्त निर्देश (नेविगेशन हेडिंग्स, वर्ष टैग, सिलेबस टैग व गहराई):
+1. शुरुआत मुख्य हेडिंग `## UPSC मुख्य परीक्षा अभ्यास मॉड्यूल ({gs_paper})` से करें और प्रत्येक प्रश्न के लिए `### प्रश्न क्रमांक — विषय शीर्षक` का प्रयोग करें ताकि ऊपर नेविगेशन बार पूर्ण रूप से बने।
+2. प्रत्येक प्रश्न के ऊपर वर्ष एवं अंक टैग इस प्रारूप में लिखें:
    {tag_rule}
-2. प्रश्न को अलग पंक्ति में बड़े अक्षरों में लिखें:
+3. प्रश्न को अलग पंक्ति में स्पष्ट लिखें:
    प्रश्न: "यहाँ संपूर्ण प्रश्न लिखें..."
-3. पाठ्यक्रम संदर्भ: संबंधित GS पेपर एवं आधिकारिक सिलेबस माइक्रो-टॉपिक लिखें।
-4. विस्तृत उत्तर ढांचा:
+4. **आधिकारिक पाठ्यक्रम (Syllabus) टैग:** `[GS-{sel.get('gs')} | संबंधित आधिकारिक UPSC सिलेबस माइक्रो-टॉपिक]` अनिवार्य रूप से लिखें।
+5. यदि यह नया मॉडल प्रश्न है तो इससे संबंधित विगत वर्ष का वास्तविक PYQ (वर्ष सहित) भी संदर्भ में लिखें।
+6. विस्तृत 4-स्तरीय टॉपर उत्तर ढांचा (Vision IAS एवं Drishti IAS स्तर — अनुच्छेद, रिपोर्ट, डेटा व उदाहरण सहित):
    - 📌 भूमिका (Introduction)
-   - 📊 मुख्य भाग (Body): 3 स्पष्ट उप-शीर्षक
+   - 📊 मुख्य भाग (Body): 3 स्पष्ट विश्लेषणात्मक उप-शीर्षक
    - 🚀 आगे की राह (Way Forward)
    - ⚖️ संतुलित प्रशासनिक निष्कर्ष
 
@@ -1036,7 +1142,8 @@ async def handle_mains_cnt_choice(update: Update, context: ContextTypes.DEFAULT_
                 filename=filename,
                 caption=(
                     f"📝 <b>UPSC मुख्य परीक्षा संग्रह:</b> <code>{topic}</code>\n"
-                    f"🎯 <b>कवरेज:</b> 2013-2026 आधिकारिक प्रश्न (वर्ष सहित) एवं मॉडल उत्तर-ढांचा\n"
+                    f"🏆 <b>मानक स्रोत एवं प्रारूप:</b> Vision IAS | Drishti IAS | UPSC आधिकारिक अभिलेखागार\n"
+                    f"🎯 <b>कवरेज:</b> 2013-2026 आधिकारिक प्रश्न (वर्ष व सिलेबस टैग सहित) एवं मॉडल उत्तर-ढांचा\n"
                     f"👤 <b>संचालक:</b> {OWNER_CLICKABLE_LINK}\n"
                     f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
                 ),
@@ -1153,7 +1260,11 @@ async def handle_ca_answer_copy_submission(update: Update, context: ContextTypes
     q_text = sess.get("question", "UPSC मुख्य परीक्षा प्रश्न")
     is_pyq = sess.get("is_pyq", False)
 
-    wait_m = await msg.reply_text("⏳ [■■□□□□□□□□] 20% उत्तर पुस्तिका प्राप्त हुई, सामग्री लोड हो रही है...", parse_mode=ParseMode.HTML)
+    wait_m = await msg.reply_text(
+        "⏳ [■■□□□□□□□□] 20% उत्तर पुस्तिका प्राप्त हुई, सामग्री लोड हो रही है...\n"
+        "<i>(कृपया लगभग 1 से 2 मिनट धैर्यपूर्वक प्रतीक्षा करें)</i>",
+        parse_mode=ParseMode.HTML
+    )
 
     pyq_note = "यह UPSC विगत वर्षों (2013-2026) का प्रश्न है। प्रश्न को पहचानकर उसके वास्तविक वर्ष और आधिकारिक अंकों (10 अंक या 15 अंक) के आधार पर ही सटीक अंक दें।" if is_pyq else "प्रश्न के स्तर और शब्द-सीमा का स्वयं विश्लेषण करके तय करें कि यह 10 अंक का प्रश्न है या 15 अंक का।"
 
@@ -1163,12 +1274,13 @@ async def handle_ca_answer_copy_submission(update: Update, context: ContextTypes
 {pyq_note}
 
 सख्त मूल्यांकन निर्देश:
-1. प्रश्न के मानक के आधार पर कुल अंक (10 अंक या 15 अंक) स्वयं निर्धारित करें।
+1. प्रश्न के मानक के आधार पर कुल अंक (10 अंक या 15 अंक), संबंधित GS पेपर और आधिकारिक सिलेबस माइक्रो-टॉपिक स्पष्ट लिखें।
 2. अत्यंत सख्त और वास्तविक UPSC मानकों पर निष्पक्ष जांच करें (साधारण उत्तर पर 30-40% से अधिक अंक न दें)।
 3. आरेख एवं मानचित्र (Diagrams & Maps) का विशेष मूल्यांकन:
    - उत्तर में यदि फ़्लोचार्ट, वेन डायग्राम या भारत/विश्व का मानचित्र बनाया गया है, तो उसकी सटीकता की जांच करें।
    - यदि प्रश्न में भौगोलिक, सामरिक या आर्थिक स्थल शामिल हैं और छात्र ने मानचित्र/डायग्राम नहीं बनाया है, तो स्पष्ट लिखें कि यहाँ कौन सा मानचित्र या फ़्लोचार्ट अनिवार्य था और उसके लिए कितने अंक काटे गए हैं।
 4. प्रारूप:
+   - 📚 संबंधित सिलेबस व PYQ वर्ष टैग: (GS पेपर, माइक्रो-टॉपिक एवं यदि PYQ है तो वास्तविक वर्ष)
    - 🎯 निर्धारित अंक पैमाना: (उदा. 10 अंक / 150 शब्द या 15 अंक / 250 शब्द)
    - 📊 प्राप्तांक (Marks Awarded): (उदा. 3.5 / 10 अंक या 5.5 / 15 अंक)
    - 🌟 सकारात्मक पक्ष (Strengths): (भूमिका, संरचना, प्रासंगिक बिंदु)
@@ -1256,13 +1368,14 @@ async def handle_ask_continuous_message(update: Update, context: ContextTypes.DE
         )
         return WAITING_ASK_SESSION
 
-    wait_msg = await update.message.reply_text("⏳ [■■■■□□□□□□] 40% UPSC परिप्रेक्ष्य में बिंदुवार विश्लेषण तैयार हो रहा है...")
+    wait_msg = await update.message.reply_text("⏳ [■■■■□□□□□□] 40% UPSC परिप्रेक्ष्य में बिंदुवार गहन विश्लेषण तैयार हो रहा है...")
     try:
         prompt = f"""
-आप UPSC मेंटर हैं। निम्नलिखित विषय का बिंदुवार, सटीक एवं संतुलित प्रशासनिक विश्लेषण दें:
+आप UPSC मेंटर हैं। निम्नलिखित विषय का बिंदुवार, सटीक, गहरा एवं संतुलित प्रशासनिक विश्लेषण दें:
 विषय: '{user_query}'
 सख्त नियम:
-- संबंधित GS पेपर एवं आधिकारिक सिलेबस उप-विषय (Micro-Topic) स्पष्ट मेंशन करें।
+- सबसे ऊपर संबंधित GS पेपर एवं आधिकारिक सिलेबस उप-विषय (Micro-Topic) स्पष्ट टैग करें।
+- यदि इस विषय पर विगत वर्षों में UPSC Prelims या Mains में कोई प्रश्न आया है, तो उसका वास्तविक वर्ष और पूरा प्रश्न स्पष्ट मेंशन करें।
 - मार्कडाउन स्टार्स का प्रयोग न करें। भाषा केवल शुद्ध हिंदी रखें।
 """
         reply_text = await asyncio.to_thread(call_gemini_safely, prompt)
@@ -1289,18 +1402,25 @@ async def trending_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📚 वर्ष भर के सबसे बड़े ट्रेंडिंग मुद्दे (Yearly)", callback_data="trtype_yearly")],
         [InlineKeyboardButton("🔙 वापस जाएँ (Back)", callback_data="root_back")]
     ]
-    await update.message.reply_text("🧭 <b>UPSC TRENDING RADAR: आप किस समयावधि के ट्रेंडिंग मुद्दे देखना चाहते हैं?</b>", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    if update.callback_query:
+        await update.callback_query.message.edit_text("🧭 <b>UPSC TRENDING RADAR: आप किस समयावधि के ट्रेंडिंग मुद्दे देखना चाहते हैं?</b>", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text("🧭 <b>UPSC TRENDING RADAR: आप किस समयावधि के ट्रेंडिंग मुद्दे देखना चाहते हैं?</b>", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
 
 async def handle_trending_type_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     data = query.data
+    user_id = query.from_user.id
+
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
 
     if data == "tr_back_root":
         await trending_cmd(update, context)
         return
 
-    user_id = query.from_user.id
     tr_type = data.replace("trtype_", "")
     
     today = get_ist_now().strftime("%d %B %Y")
@@ -1309,15 +1429,19 @@ async def handle_trending_type_selection(update: Update, context: ContextTypes.D
 
     if tr_type == "daily":
         scope_str = f"आज ({today})"
-        prompt = f"आज {today} के संदर्भ में UPSC CSE परीक्षा हेतु 9 सबसे महत्वपूर्ण ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर / सिलेबस टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
+        prompt = f"आज {today} के संदर्भ में UPSC CSE परीक्षा हेतु 9 सबसे महत्वपूर्ण ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश (संबंधित PYQ वर्ष सहित)' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
     elif tr_type == "monthly":
         scope_str = f"माह ({current_month})"
-        prompt = f"माह {current_month} के 9 सबसे महत्वपूर्ण नीतिगत, अंतर्राष्ट्रीय एवं पर्यावरणीय ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर / सिलेबस टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
+        prompt = f"माह {current_month} के 9 सबसे महत्वपूर्ण नीतिगत, अंतर्राष्ट्रीय एवं पर्यावरणीय ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश (संबंधित PYQ वर्ष सहित)' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
     else:
         scope_str = f"वर्ष {current_year}"
-        prompt = f"वर्ष {current_year} के 9 सबसे बड़े राष्ट्रीय व वैश्विक ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर / सिलेबस टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
+        prompt = f"वर्ष {current_year} के 9 सबसे बड़े राष्ट्रीय व वैश्विक ट्रेंडिंग मुद्दे प्रत्येक पंक्ति में '1. [GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक] - मुद्दा नाम - 2 पंक्ति सारांश (संबंधित PYQ वर्ष सहित)' के प्रारूप में लिखें। केवल हिंदी में लिखें।"
 
-    wait_m = await query.message.reply_text(f"🛰 [■■■■□□□□□□] 40% <b>{scope_str}</b> के ट्रेंडिंग मुद्दों का रडार संकलन जारी...", parse_mode=ParseMode.HTML)
+    wait_m = await query.message.reply_text(
+        f"🛰 [■■■■□□□□□□] 40% <b>{scope_str}</b> के ट्रेंडिंग मुद्दों का रडार संकलन जारी...\n"
+        f"<i>(कृपया लगभग 1 से 2 मिनट प्रतीक्षा करें)</i>",
+        parse_mode=ParseMode.HTML
+    )
     try:
         raw_text = await asyncio.to_thread(call_gemini_safely, prompt)
         clean_lines = [re.sub(r'^\*+\s*', '', l.strip()) for l in raw_text.split('\n') if l.strip() and len(l.strip()) > 5 and not l.startswith('#')]
@@ -1339,6 +1463,11 @@ async def handle_trending_pages(update: Update, context: ContextTypes.DEFAULT_TY
     query = update.callback_query
     await query.answer()
     user_id = query.from_user.id
+
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
     target_page = int(query.data.replace("trpage_", ""))
     
     lines = TRENDING_CACHE.get(user_id, [])
@@ -1370,7 +1499,6 @@ async def monthly_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = get_ist_now()
     months = []
     
-    # चालू महीने (November 2026) से पीछे के 6 महीने डायनामिक रूप से निकालना
     for i in range(6):
         cur_m = now.month - i
         cur_y = now.year
@@ -1429,6 +1557,10 @@ async def handle_dynamic_generation_click(update: Update, context: ContextTypes.
         await start_handler(update, context)
         return
 
+    if not await asyncio.to_thread(is_authorized, user_id):
+        await query.message.reply_text("⚠️ यह सुविधा केवल सक्रिय प्रीमियम सदस्यों के लिए आरक्षित है। कृपया <code>/start</code> दबाएं।", parse_mode=ParseMode.HTML)
+        return
+
     try:
         await query.message.delete()
     except Exception:
@@ -1442,13 +1574,18 @@ async def process_dynamic_generation(user_id, data, context):
     if data.startswith("genyear_"):
         archive_key = f"{data}_{current_month_str}"
 
-    arch_data = get_archive_by_key(archive_key)
+    arch_data = await asyncio.to_thread(get_archive_by_key, archive_key)
     
     if arch_data:
         topic, html_content = arch_data
         filename = f"UPSC_{data.replace('-', '_').replace(' ', '_')}.html"
     else:
-        est_time = "2 से 3 मिनट" if (data.startswith("gendate_") or data.startswith("genweek_")) else ("4 से 5 मिनट" if data.startswith("genmonth_") else "6 से 8 मिनट")
+        if data.startswith("gendate_") or data.startswith("genweek_"):
+            est_time = "3 से 5 मिनट"
+        elif data.startswith("genmonth_"):
+            est_time = "5 से 8 मिनट"
+        else:
+            est_time = "7 से 10 मिनट"
         
         await context.bot.send_message(
             chat_id=user_id, 
@@ -1456,7 +1593,7 @@ async def process_dynamic_generation(user_id, data, context):
                 f"🏛 <b>UPSC CIVIL SERVICES STUDY DESK</b>\n"
                 f"👤 <b>संचालक:</b> {OWNER_CLICKABLE_LINK}\n\n"
                 f"⏳ <b>कृपया लगभग {est_time} का धैर्यपूर्वक इंतजार कीजिए।</b>\n"
-                "हम The Hindu, PIB, Indian Express, योजना व कुरुक्षेत्र से विगत वर्षों के <b>PYQ मैपिंग एवं आधिकारिक स्रोतों</b> सहित विस्तृत मैगज़ीन-स्तरीय अध्ययन सामग्री तैयार कर रहे हैं ताकि आपका एक भी अंक न छूटे...\n\n"
+                "हम The Hindu, PIB, Indian Express, Vision IAS, Drishti IAS, योजना व कुरुक्षेत्र से विगत वर्षों के <b>पूर्ण PYQ प्रश्नों (वर्ष व अंक सहित) एवं आधिकारिक सिलेबस टैगिंग</b> के साथ अत्यंत गहन मैगज़ीन-स्तरीय अध्ययन सामग्री तैयार कर रहे हैं ताकि आपका एक भी बिंदु न छूटे...\n\n"
                 "<i>(एक बार बनने के पश्चात् यह स्थायी रूप से सुरक्षित हो जाएगा)</i>"
             ),
             parse_mode=ParseMode.HTML,
@@ -1465,7 +1602,7 @@ async def process_dynamic_generation(user_id, data, context):
 
         wait_m = await context.bot.send_message(
             chat_id=user_id,
-            text="⏳ [■■□□□□□□□□] 20% डेटा संकलन एवं संश्लेषण प्रारंभ हो रहा है...",
+            text=f"⏳ [■■□□□□□□□□] 20% गहन डेटा संकलन एवं संश्लेषण प्रारंभ हो रहा है... (अनुमानित समय: {est_time})",
             parse_mode=ParseMode.HTML
         )
 
@@ -1476,28 +1613,44 @@ async def process_dynamic_generation(user_id, data, context):
                 filename = f"UPSC_Notes_{target_date.replace('-', '')}.html"
 
                 p1 = f"""
-तारीख: "{target_date}" के लिए UPSC CSE स्तर का दैनिक समसामयिक महा-संकलन (भाग 1) तैयार करें।
-सख्त निर्देश (UPSC PYQ मैपिंग व स्रोत सहित):
-1. 🚀 मुख्य समाचार विश्लेषण (कम से कम 3 बड़े नीतिगत मुद्दे):
-   - प्रत्येक पर स्पष्ट हेडिंग: [GS-1 / GS-2 / GS-3 | आधिकारिक सिलेबस माइक्रो-टॉपिक]।
-   - 📰 अधिकृत स्रोत टैग: स्पष्ट लिखें कि यह खबर The Hindu, Indian Express, PIB अथवा NITI Aayog में से कहाँ से ली गई है।
-   - 🎯 PYQ संदर्भ: स्पष्ट मेंशन करें कि इस विषय से विगत वर्षों में UPSC Prelims या Mains में किस वर्ष (Year) में कौन सा प्रश्न आया था (उदा. 'UPSC Mains 2022 में इस पर 15 अंक का प्रश्न पूछा गया था...')।
-   - संदर्भ, पृष्ठभूमि, अनुच्छेद, आयोगों की सिफारिशें और 2-कॉलम तुलनात्मक सारणी।
-2. 📰 द हिंदू व इंडियन एक्सप्रेस का संपादकीय विश्लेषण (Editorial Analysis)।
-भाषा केवल शुद्ध और गंभीर हिंदी रखें।
+आप UPSC CSE के शीर्ष संपादक व मुख्य परीक्षक हैं। तारीख "{target_date}" के लिए Vision IAS एवं Drishti IAS की सर्वोच्च मैगज़ीन गुणवत्ता जैसा अत्यंत विस्तृत दैनिक समसामयिक महा-संकलन (भाग 1) तैयार करें।
+
+अत्यंत अनिवार्य संरचनात्मक नियम (ताकि HTML नेविगेशन बार पूर्ण बने और एक भी गहराई न छूटे):
+- सबसे ऊपर मुख्य हेडिंग अनिवार्य रूप से लिखें: `## दैनिक समसामयिक महा-संकलन (UPSC CSE विशेषांक)`
+- खंड 1 की हेडिंग अनिवार्य रूप से लिखें: `### 🚀 खंड 1: मुख्य नीतिगत समाचार विश्लेषण`
+- कम से कम 3 अत्यंत बड़े एवं गहन नीतिगत मुद्दों का विश्लेषण करें। प्रत्येक मुद्दे में अनिवार्य रूप से निम्न सभी बिंदु विस्तृत रूप से लिखें:
+  1. उप-शीर्षक (`#### मुद्दा X: पूरा शीर्षक`)
+  2. **शीर्षक (सिलेबस टैग):** `[GS-1 / GS-2 / GS-3 | आधिकारिक UPSC सिलेबस माइक्रो-टॉपिक]`
+  3. **📰 अधिकृत स्रोत टैग:** The Hindu / Indian Express / PIB / NITI Aayog / Vision IAS / Drishti IAS
+  4. **🎯 विगत वर्ष प्रश्न (PYQ) संदर्भ (अत्यंत अनिवार्य):** केवल 1 पंक्ति का संकेत न लिखें — बल्कि प्रत्येक मुद्दे में कम से कम 2 वास्तविक UPSC PYQs (Prelims व Mains) उनका **सटीक वर्ष, GS पेपर, अंक और पूरा वास्तविक प्रश्न** उद्धरण चिह्नों में लिखें (उदा. `UPSC Mains 2023 (GS-2, 15 अंक): "पूरा प्रश्न..."` व `UPSC Prelims 2022: "पूरा प्रश्न..."`)।
+  5. **संदर्भ एवं हालिया घटनाक्रम**, **संवैधानिक अनुच्छेद एवं संस्थागत पृष्ठभूमि**, **प्रमुख समस्याएँ, प्रामाणिक आंकड़े (CAG/RBI/NITI Aayog) एवं आयोगों/समितियों की सिफारिशें**।
+  6. **अनिवार्य 2-कॉलम या 3-कॉलम तुलनात्मक Markdown सारणी (हर मुद्दे में एक सारणी अनिवार्य है)**।
+- खंड 2 की हेडिंग अनिवार्य रूप से लिखें: `### 📰 खंड 2: संपादकीय विश्लेषण (The Hindu & Indian Express)`
+  - दोनों अखबारों के अलग-अलग विस्तृत संपादकीय लिखें: स्रोत, GS व सिलेबस टैग, मूल तर्क (Core Thesis), प्रमुख संवैधानिक/आर्थिक बाधाएँ व प्रमुख केस लॉ (उदा. एस.आर. बोम्मई वाद आदि), आलोचनात्मक दृष्टि एवं संपादकीय निष्कर्ष (Way Forward)।
+- अंत में हेडिंग `### 💡 मुख्य परीक्षा अभ्यास प्रश्न (Mains Practice Question)` के तहत खंड 1 पर आधारित 15 अंक (250 शब्द) का एक उच्च-स्तरीय प्रश्न अवश्य दें।
+
+संक्षेप बिल्कुल न करें। भाषा केवल शुद्ध, गंभीर एवं अकादमिक हिंदी रखें।
 """
                 p2 = f"""
-तारीख: "{target_date}" के समसामयिक संदर्भ (भाग 2) का UPSC CSE अभ्यास तैयार करें।
-1. 🌍 संक्षिप्त एवं महत्वपूर्ण घटनाक्रम (Sci-Tech, Environment, Space - केसलर सिंड्रोम, इसरो मिशन आदि)।
-2. 🗺️ चर्चित भौगोलिक स्थल (Places in News): 3 प्रमुख वैश्विक/राष्ट्रीय सामरिक स्थल संक्षिप्त विवरण सहित।
-3. ✍️ मेन्स मॉडल प्रश्न एवं 15-अंक का विस्तृत उत्तर ढांचा (📌 भूमिका, 📊 मुख्य भाग, 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष)।
-4. 🎯 5 अत्यंत कठिन व प्रामाणिक प्रीलिम्स MCQs (कथन आधारित) आधिकारिक स्रोत व व्याख्या सहित।
-भाषा केवल शुद्ध और गंभीर हिंदी रखें।
+आप UPSC CSE के मुख्य परीक्षक हैं। तारीख "{target_date}" के समसामयिक संदर्भ (भाग 2) का अत्यंत विस्तृत एवं कठिन UPSC CSE अभ्यास मॉड्यूल तैयार करें।
+
+अत्यंत अनिवार्य संरचनात्मक नियम:
+1. खंड हेडिंग लिखें: `### 🌍 खंड 3: संक्षिप्त घटनाक्रम एवं चर्चित भौगोलिक स्थल`
+   - **संक्षिप्त एवं महत्वपूर्ण घटनाक्रम (Sci-Tech, Environment, Space, Defence):** 3 प्रमुख विषयों का संदर्भ, भारतीय पहल और तकनीकी विवरण सहित गहन विश्लेषण (प्रत्येक पर `[GS पेपर | सिलेबस टॉपिक]` टैग सहित)।
+   - **🗺️ चर्चित भौगोलिक स्थल (Places in News):** 3 प्रमुख राष्ट्रीय/वैश्विक सामरिक स्थलों की सटीक भौगोलिक स्थिति, सीमावर्ती जल निकाय/देश और सामरिक व पर्यावरणीय महत्व।
+2. खंड हेडिंग लिखें: `### ✍️ खंड 4: मेन्स मॉडल प्रश्न एवं विस्तृत उत्तर ढांचा`
+   - `[GS पेपर | सिलेबस माइक्रो-टॉपिक]` टैग सहित 15 अंक (250 शब्द) का एक गंभीर प्रश्न (`प्रश्न: "..."`)।
+   - विस्तृत उत्तर ढांचा: 📌 भूमिका (परिभाषा व वर्तमान संदर्भ), 📊 मुख्य भाग (कम से कम 3 अलग-अलग विश्लेषणात्मक उप-शीर्षकों में गहन बिंदु, संधियाँ/अनुच्छेद/डेटा सहित), 🚀 आगे की राह, ⚖️ संतुलित निष्कर्ष।
+3. खंड हेडिंग लिखें: `### 🎯 खंड 5: 5 अत्यंत कठिन व प्रामाणिक प्रीलिम्स MCQs`
+   - सभी 5 प्रश्न अत्यंत कठिन एवं कथन-आधारित हों (कोई आसान वन-लाइनर प्रश्न न हो; प्रश्न 5 अनिवार्य रूप से 4 युग्मों की सारणी वाला "उपर्युक्त युग्मों में से कितने सही सुमेलित हैं?" पैटर्न का हो)।
+   - प्रत्येक प्रश्न के ठीक नीचे अनिवार्य रूप से लिखें: **उत्तर**, **आधिकारिक स्रोत** (ISRO / UN / PIB / NIST / Vision IAS / Drishti IAS आदि), संबंधित **PYQ वर्ष संदर्भ** (यदि हो) और **व्याख्या** (प्रत्येक कथन 1, 2, 3 के सही/गलत होने का अलग-अलग विस्तृत कारण)।
+
+संक्षेप बिल्कुल न करें। भाषा केवल शुद्ध, गंभीर एवं अकादमिक हिंदी रखें।
 """
-                await wait_m.edit_text("⏳ [■■■■□□□□□□] 40% भाग 1/2: प्रमुख समाचार, स्रोत टैग, PYQ मैपिंग व संपादकीय संकलित हो रहे हैं...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■□□□□□□] 40% भाग 1/2: मुख्य नीतिगत मुद्दे, वर्ष-सहित पूर्ण PYQs, सारणियाँ व संपादकीय संकलित हो रहे हैं...", parse_mode=ParseMode.HTML)
                 ai_part1 = await asyncio.to_thread(call_gemini_safely, p1)
 
-                await wait_m.edit_text("⏳ [■■■■■■■□□□] 75% भाग 2/2: मेन्स फ्रेमवर्क, MCQs व मैपिंग तैयार हो रही है...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■■■■□□□] 75% भाग 2/2: घटनाक्रम, मैपिंग, मेन्स उत्तर-ढांचा व 5 कठिन MCQs तैयार हो रहे हैं...", parse_mode=ParseMode.HTML)
                 ai_part2 = await asyncio.to_thread(call_gemini_safely, p2)
                 combined_ai = f"{ai_part1}\n\n---\n\n{ai_part2}"
 
@@ -1506,13 +1659,26 @@ async def process_dynamic_generation(user_id, data, context):
                 topic = f"UPSC Weekly Revision — {w_date}"
                 filename = f"UPSC_Weekly_{w_date.replace('-', '')}.html"
 
-                p1 = f"सप्ताह '{w_date}' का UPSC CSE साप्ताहिक मैगज़ीन (भाग 1): GS-1 एवं GS-2 के सप्ताह भर के 8 सबसे बड़े नीतिगत, संवैधानिक एवं अंतर्राष्ट्रीय घटनाक्रम स्रोत टैग, 2-कॉलम तुलनात्मक सारणियों और UPSC PYQ संदर्भ (वर्ष सहित) लिखें। शुद्ध हिंदी रखें।"
-                p2 = f"सप्ताह '{w_date}' का साप्ताहिक मैगज़ीन (भाग 2): GS-3 (अर्थव्यवस्था, पर्यावरण, विज्ञान व अंतरिक्ष), 5 चर्चित स्थल मैपिंग विवरण, 1 मेन्स फ्रेमवर्क और 5 कठिन प्रीलिम्स MCQs व्याख्या सहित तैयार करें। केवल हिंदी रखें।"
+                p1 = f"""
+सप्ताह '{w_date}' का Vision IAS एवं Drishti IAS स्तर का अत्यंत विस्तृत UPSC CSE साप्ताहिक मैगज़ीन (भाग 1) तैयार करें।
+अनिवार्य नियम:
+- मुख्य हेडिंग `## साप्ताहिक 360° UPSC मैगज़ीन ({w_date})` और खंड हेडिंग `### 🚀 खंड 1: GS-1 एवं GS-2 साप्ताहिक महा-विश्लेषण` का प्रयोग करें।
+- सप्ताह भर के 8 सबसे बड़े नीतिगत, संवैधानिक एवं अंतर्राष्ट्रीय घटनाक्रम लिखें।
+- प्रत्येक मुद्दे पर अनिवार्य रूप से: `[GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक]` टैग, अधिकृत स्रोत टैग, वास्तविक वर्ष व अंक सहित पूरा UPSC PYQ प्रश्न, संवैधानिक अनुच्छेद/डेटा/समितियाँ और 2-कॉलम तुलनात्मक सारणी शामिल करें।
+भाषा केवल शुद्ध और गंभीर हिंदी रखें।
+"""
+                p2 = f"""
+सप्ताह '{w_date}' का UPSC CSE साप्ताहिक मैगज़ीन (भाग 2) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग्स का प्रयोग करें: `### 💰 खंड 2: GS-3 अर्थव्यवस्था, पर्यावरण व विज्ञान-प्रौद्योगिकी`, `### 🗺️ खंड 3: चर्चित स्थल एवं मेन्स उत्तर ढांचा`, और `### 🎯 खंड 4: कठिन प्रीलिम्स MCQs`।
+- प्रत्येक मुद्दे पर `[GS-3 | आधिकारिक सिलेबस माइक्रो-टॉपिक]` टैग, वर्ष सहित पूरा PYQ संदर्भ और तुलनात्मक सारणी शामिल करें।
+- 5 चर्चित स्थलों की विस्तृत मैपिंग, 1 विस्तृत 15-अंक मेन्स उत्तर फ्रेमवर्क (3 उप-शीर्षकों सहित) और 5 अत्यंत कठिन कथन-आधारित प्रीलिम्स MCQs (आधिकारिक स्रोत व हर कथन की अलग-अलग व्याख्या सहित) तैयार करें। केवल शुद्ध हिंदी रखें।
+"""
 
-                await wait_m.edit_text("⏳ [■■■■□□□□□□] 40% भाग 1/2: GS-1 व GS-2 साप्ताहिक डाइजेस्ट का संश्लेषण जारी...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■□□□□□□] 40% भाग 1/2: GS-1 व GS-2 साप्ताहिक डाइजेस्ट का गहन संश्लेषण जारी...", parse_mode=ParseMode.HTML)
                 ai_part1 = await asyncio.to_thread(call_gemini_safely, p1)
 
-                await wait_m.edit_text("⏳ [■■■■■■■□□□] 75% भाग 2/2: GS-3, चर्चित स्थल व MCQs तैयार हो रहे हैं...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■■■■□□□] 75% भाग 2/2: GS-3, चर्चित स्थल, मेन्स फ्रेमवर्क व कठिन MCQs तैयार हो रहे हैं...", parse_mode=ParseMode.HTML)
                 ai_part2 = await asyncio.to_thread(call_gemini_safely, p2)
                 combined_ai = f"{ai_part1}\n\n---\n\n{ai_part2}"
 
@@ -1521,17 +1687,33 @@ async def process_dynamic_generation(user_id, data, context):
                 topic = f"UPSC Monthly Digest — {m_name}"
                 filename = f"UPSC_Monthly_{m_name.replace(' ', '_')}.html"
 
-                p1 = f"माह '{m_name}' का UPSC CSE संपूर्ण मासिक डाइजेस्ट (भाग 1): GS-1 एवं GS-2 के सभी 10 सबसे बड़े नीतिगत, संवैधानिक, योजना एवं कुरुक्षेत्र के मुख्य आलेखों का स्रोत टैग, 2-कॉलम सारणियों व विगत वर्षों के PYQ संदर्भ (वर्ष सहित) विस्तृत विश्लेषण। केवल शुद्ध हिंदी।"
-                p2 = f"माह '{m_name}' का संपूर्ण मासिक डाइजेस्ट (भाग 2): GS-3 (अर्थव्यवस्था-बजट, कृषि, पर्यावरण, विज्ञान-प्रौद्योगिकी व आंतरिक सुरक्षा) का 2-कॉलम सारणियों सहित गहन विश्लेषण। केवल शुद्ध हिंदी।"
-                p3 = f"माह '{m_name}' का संपूर्ण मासिक डाइजेस्ट (भाग 3): 6 राष्ट्रीय व अंतर्राष्ट्रीय चर्चित स्थल, 2 मेन्स मॉडल उत्तर-ढांचे और 10 मानक प्रीलिम्स MCQs आधिकारिक व्याख्या सहित। केवल हिंदी।"
+                p1 = f"""
+माह '{m_name}' का Vision IAS एवं Drishti IAS स्तर का UPSC CSE संपूर्ण मासिक डाइजेस्ट (भाग 1) तैयार करें।
+अनिवार्य नियम:
+- मुख्य हेडिंग `## संपूर्ण मासिक महा-संकलन — {m_name}` और खंड हेडिंग `### 🏛 खंड 1: GS-1, GS-2, योजना एवं कुरुक्षेत्र विश्लेषण` का प्रयोग करें।
+- GS-1 एवं GS-2 के सभी 10 सबसे बड़े नीतिगत, संवैधानिक, योजना एवं कुरुक्षेत्र के मुख्य आलेखों का अत्यंत गहन विश्लेषण करें।
+- प्रत्येक मुद्दे पर `[GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, अधिकृत स्रोत टैग, 2-कॉलम तुलनात्मक सारणी और वास्तविक वर्ष व अंक सहित पूरे UPSC PYQ प्रश्न अनिवार्य रूप से शामिल करें। केवल शुद्ध हिंदी।
+"""
+                p2 = f"""
+माह '{m_name}' का UPSC CSE संपूर्ण मासिक डाइजेस्ट (भाग 2) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग `### 💰 खंड 2: GS-3 अर्थव्यवस्था, कृषि, पर्यावरण, विज्ञान व आंतरिक सुरक्षा` का प्रयोग करें।
+- प्रत्येक विषय पर `[GS-3 | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, अधिकृत स्रोत, प्रामाणिक आंकड़े, 2-कॉलम तुलनात्मक सारणी एवं वास्तविक वर्ष व अंक सहित पूरे UPSC PYQ प्रश्न अनिवार्य रूप से लिखें। केवल शुद्ध हिंदी।
+"""
+                p3 = f"""
+माह '{m_name}' का UPSC CSE संपूर्ण मासिक डाइजेस्ट (भाग 3) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग्स `### 🗺️ खंड 3: चर्चित स्थल एवं मेन्स उत्तर-ढांचे` और `### 🎯 खंड 4: 10 कठिन मानक प्रीलिम्स MCQs` का प्रयोग करें।
+- 6 राष्ट्रीय व अंतर्राष्ट्रीय चर्चित स्थलों की विस्तृत मैपिंग, 2 विस्तृत 15-अंक मेन्स मॉडल उत्तर-ढांचे (सिलेबस टैग सहित) और 10 अत्यंत कठिन कथन-आधारित प्रीलिम्स MCQs (आधिकारिक स्रोत व हर कथन की अलग-अलग व्याख्या सहित) तैयार करें। केवल शुद्ध हिंदी।
+"""
 
                 await wait_m.edit_text("⏳ [■■■□□□□□□□] 30% भाग 1/3: GS-1 व GS-2 मासिक विश्लेषण संकलित हो रहा है...", parse_mode=ParseMode.HTML)
                 ai_part1 = await asyncio.to_thread(call_gemini_safely, p1)
 
-                await wait_m.edit_text("⏳ [■■■■■■□□□□] 60% भाग 2/3: GS-3 अर्थव्यवस्था, पर्यावरण व विज्ञान का संश्लेषण जारी...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■■■□□□□] 60% भाग 2/3: GS-3 अर्थव्यवस्था, पर्यावरण व विज्ञान का गहन संश्लेषण जारी...", parse_mode=ParseMode.HTML)
                 ai_part2 = await asyncio.to_thread(call_gemini_safely, p2)
 
-                await wait_m.edit_text("⏳ [■■■■■■■■□□] 85% भाग 3/3: चर्चित स्थल, मेन्स फ्रेमवर्क व 10 MCQs तैयार हो रहे हैं...", parse_mode=ParseMode.HTML)
+                await wait_m.edit_text("⏳ [■■■■■■■■□□] 85% भाग 3/3: चर्चित स्थल, मेन्स फ्रेमवर्क व 10 कठिन MCQs तैयार हो रहे हैं...", parse_mode=ParseMode.HTML)
                 ai_part3 = await asyncio.to_thread(call_gemini_safely, p3)
                 combined_ai = f"{ai_part1}\n\n---\n\n{ai_part2}\n\n---\n\n{ai_part3}"
 
@@ -1540,10 +1722,31 @@ async def process_dynamic_generation(user_id, data, context):
                 topic = f"UPSC Annual Compendium (PT-365) — {y_name}"
                 filename = f"UPSC_Annual_{y_name}.html"
 
-                p1 = f"वर्ष {y_name} का UPSC CSE वार्षिक महा-संकलन PT-365 (खंड 1): राजव्यवस्था, संविधान, शासन प्रणाली और सामाजिक न्याय के वर्ष भर के 12 सबसे बड़े नीतिगत मुद्दे, संवैधानिक संशोधन, 2-कॉलम टेबल्स, आधिकारिक स्रोत व विगत 10 वर्षों के PYQ संदर्भ (वर्ष सहित)। केवल हिंदी।"
-                p2 = f"वर्ष {y_name} का वार्षिक महा-संकलन PT-365 (खंड 2): अर्थव्यवस्था, बैंकिंग, अवसंरचना और कृषि क्षेत्र के 12 सबसे बड़े सुधार, बजट व RBI/नीति आयोग रिपोर्ट का 2-कॉलम सारणी सहित संपूर्ण विश्लेषण। केवल हिंदी।"
-                p3 = f"वर्ष {y_name} का वार्षिक महा-संकलन PT-365 (खंड 3): पर्यावरण, पारिस्थितिकी, COP सम्मेलन, विज्ञान-प्रौद्योगिकी, रक्षा व आंतरिक सुरक्षा का संपूर्ण मैगज़ीन संग्रह। केवल हिंदी।"
-                p4 = f"वर्ष {y_name} का वार्षिक महा-संकलन PT-365 (खंड 4): अंतर्राष्ट्रीय संबंध, वर्ष भर के 12 प्रमुख वैश्विक चर्चित स्थल (मैपिंग), और 20 अति-कठिन मानक प्रीलिम्स MCQs स्रोत व आधिकारिक व्याख्या सहित। केवल हिंदी।"
+                p1 = f"""
+वर्ष {y_name} का Vision IAS PT-365 एवं Drishti IAS स्तर का UPSC CSE वार्षिक महा-संकलन (खंड 1) तैयार करें।
+अनिवार्य नियम:
+- मुख्य हेडिंग `## वार्षिक महा-संकलन PT-365 — {y_name}` और खंड हेडिंग `### ⚖ खंड 1: राजव्यवस्था, संविधान एवं शासन प्रणाली` का प्रयोग करें।
+- वर्ष भर के 12 सबसे बड़े नीतिगत मुद्दे, संवैधानिक संशोधन व प्रमुख सुप्रीम कोर्ट निर्णय लिखें।
+- प्रत्येक मुद्दे पर `[GS-2 | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, 2-कॉलम तुलनात्मक सारणी, आधिकारिक स्रोत एवं विगत 10 वर्षों के वास्तविक PYQ प्रश्न (वर्ष व अंक सहित) अनिवार्य रूप से लिखें। केवल शुद्ध हिंदी।
+"""
+                p2 = f"""
+वर्ष {y_name} का UPSC CSE वार्षिक महा-संकलन PT-365 (खंड 2) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग `### 💰 खंड 2: भारतीय अर्थव्यवस्था, बैंकिंग, अवसंरचना एवं कृषि` का प्रयोग करें।
+- वर्ष भर के 12 सबसे बड़े सुधार, बजट व RBI/नीति आयोग रिपोर्ट का `[GS-3 | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, 2-कॉलम सारणी एवं वर्ष-सहित पूरे PYQ संदर्भ के साथ संपूर्ण विश्लेषण लिखें। केवल शुद्ध हिंदी।
+"""
+                p3 = f"""
+वर्ष {y_name} का UPSC CSE वार्षिक महा-संकलन PT-365 (खंड 3) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग `### 🌿 खंड 3: पर्यावरण, पारिस्थितिकी, विज्ञान-प्रौद्योगिकी एवं आंतरिक सुरक्षा` का प्रयोग करें।
+- COP सम्मेलन, जैव विविधता, अंतरिक्ष/रक्षा व साइबर सुरक्षा के सभी बड़े मुद्दों का `[GS-3 | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, 2-कॉलम सारणी व वर्ष-सहित पूरे PYQ संदर्भ के साथ संपूर्ण मैगज़ीन संग्रह लिखें। केवल शुद्ध हिंदी।
+"""
+                p4 = f"""
+वर्ष {y_name} का UPSC CSE वार्षिक महा-संकलन PT-365 (खंड 4) तैयार करें।
+अनिवार्य नियम:
+- खंड हेडिंग्स `### 🌐 खंड 4: अंतर्राष्ट्रीय संबंध एवं वैश्विक चर्चित स्थल मैपिंग` और `### 🎯 खंड 5: 20 अति-कठिन मेगा प्रीलिम्स MCQs` का प्रयोग करें।
+- अंतर्राष्ट्रीय संबंधों के प्रमुख मुद्दे (सिलेबस व वर्ष-सहित PYQ टैग के साथ), वर्ष भर के 12 प्रमुख वैश्विक चर्चित स्थल (मैपिंग), और 20 अति-कठिन कथन-आधारित प्रीलिम्स MCQs आधिकारिक स्रोत व हर कथन की अलग-अलग व्याख्या सहित तैयार करें। केवल शुद्ध हिंदी।
+"""
 
                 await wait_m.edit_text("⏳ [■■□□□□□□□□] 25% खंड 1/4: राजव्यवस्था व संविधान वार्षिक मॉड्यूल तैयार हो रहा है...", parse_mode=ParseMode.HTML)
                 ai_part1 = await asyncio.to_thread(call_gemini_safely, p1)
@@ -1561,7 +1764,7 @@ async def process_dynamic_generation(user_id, data, context):
             await wait_m.edit_text("⏳ [■■■■■■■■■■] 100% 360° मास्टर मैगज़ीन HTML फाइल तैयार हो रही है...", parse_mode=ParseMode.HTML)
             html_content = build_standalone_master_html(topic, combined_ai, date_str=data)
 
-            save_to_archive("dynamic", topic, html_content, archive_key)
+            await asyncio.to_thread(save_to_archive, "dynamic", topic, html_content, archive_key)
             await wait_m.delete()
         except Exception as e:
             await wait_m.edit_text(f"❌ त्रुटि: {e}। कृपया पुनः प्रयास करें।")
@@ -1577,8 +1780,8 @@ async def process_dynamic_generation(user_id, data, context):
             filename=filename,
             caption=(
                 f"📄 <b>दस्तावेज़:</b> <code>{topic}</code>\n"
-                f"📰 <b>अधिकृत स्रोत:</b> The Hindu | Indian Express | PIB | Yojana | Vision IAS | Drishti IAS\n"
-                f"🎯 <b>सुविधा:</b> यूपीएससी सिलेबस एवं PYQ मैपिंग शामिल\n"
+                f"📰 <b>अधिकृत स्रोत एवं मानक:</b> Vision IAS | Drishti IAS | The Hindu | Indian Express | PIB | Yojana\n"
+                f"🎯 <b>सुविधा:</b> आधिकारिक यूपीएससी सिलेबस एवं वर्ष-सहित पूर्ण PYQ मैपिंग शामिल\n"
                 f"👤 <b>संचालक:</b> {OWNER_CLICKABLE_LINK}\n"
                 f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
             ),
@@ -1592,9 +1795,9 @@ async def process_dynamic_generation(user_id, data, context):
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     user_id = update.effective_user.id
-    register_user(user_id, update.effective_user.username, update.effective_user.first_name)
+    await asyncio.to_thread(register_user, user_id, update.effective_user.username, update.effective_user.first_name)
 
-    if not is_authorized(user_id):
+    if not await asyncio.to_thread(is_authorized, user_id):
         user_link = get_tg_user_link(user_id, update.effective_user.first_name or "साथी")
         await msg.reply_text(
             f"👋 <b>नमस्ते {user_link}!</b>\n\n"
@@ -1614,22 +1817,30 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if user_input == "all" and cached_list:
         raw_trend = "\n".join(cached_list)
         trend_key = f"trending_all_{get_ist_now().strftime('%Y%m%d')}"
-        arch_data = get_archive_by_key(trend_key)
+        arch_data = await asyncio.to_thread(get_archive_by_key, trend_key)
         
         if arch_data:
             topic, html_content = arch_data
         else:
             wait_m = await msg.reply_text(
-                f"⏳ <b>कृपया लगभग 2 मिनट का इंतजार कीजिए।</b>\n{OWNER_CLICKABLE_LINK} डेस्क द्वारा सभी ट्रेंडिंग मुद्दों के 360° संपूर्ण नोट्स तैयार किए जा रहे हैं...",
+                f"⏳ <b>कृपया लगभग 3 से 5 मिनट का धैर्यपूर्वक इंतजार कीजिए।</b>\n{OWNER_CLICKABLE_LINK} डेस्क द्वारा Vision IAS एवं Drishti IAS स्तर पर सभी ट्रेंडिंग मुद्दों के 360° संपूर्ण नोट्स तैयार किए जा रहे हैं...",
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True
             )
-            prompt = f"नीचे दिए गए सभी ट्रेंडिंग मुद्दों पर UPSC स्तर के गहन और 360° संपूर्ण नोट्स स्रोत टैग, सिलेबस मैपिंग व विगत वर्षों के PYQ संदर्भ सहित तैयार करें:\n{raw_trend}\nकेवल शुद्ध हिंदी में लिखें।"
+            prompt = f"""
+नीचे दिए गए सभी ट्रेंडिंग मुद्दों पर UPSC CSE स्तर के अत्यंत गहन 360° संपूर्ण नोट्स तैयार करें:
+{raw_trend}
+
+अनिवार्य नियम:
+- मुख्य हेडिंग `## UPSC ट्रेंडिंग रडार 360° महा-संकलन` तथा प्रत्येक मुद्दे के लिए `### मुद्दा X: शीर्षक` का प्रयोग करें ताकि नेविगेशन बार पूरा बने।
+- प्रत्येक मुद्दे में `[GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, अधिकृत स्रोत टैग, वास्तविक वर्ष व अंक सहित पूरा PYQ प्रश्न, संवैधानिक/डेटा विश्लेषण और 2-कॉलम तुलनात्मक सारणी शामिल करें।
+- केवल शुद्ध एवं गंभीर हिंदी में लिखें।
+"""
             try:
                 ai_text = await asyncio.to_thread(call_gemini_safely, prompt)
                 topic = f"UPSC Trending Radar All Topics — {today}"
                 html_content = build_standalone_master_html(topic, ai_text, date_str=today, is_trending=True)
-                save_to_archive("trending", topic, html_content, trend_key)
+                await asyncio.to_thread(save_to_archive, "trending", topic, html_content, trend_key)
                 await wait_m.delete()
             except Exception as e:
                 await wait_m.edit_text(f"❌ त्रुटि: {e}")
@@ -1644,7 +1855,8 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                 filename=filename,
                 caption=(
                     f"📄 <b>ट्रेंडिंग संपूर्ण संकलन:</b> <code>{today}</code>\n"
-                    f"📰 <b>स्रोत:</b> The Hindu | Indian Express | PIB | Vision IAS\n"
+                    f"📰 <b>अधिकृत स्रोत एवं मानक:</b> Vision IAS | Drishti IAS | The Hindu | Indian Express | PIB\n"
+                    f"🎯 <b>विशेष:</b> आधिकारिक सिलेबस एवं वर्ष-सहित PYQ टैगिंग शामिल\n"
                     f"👤 <b>संचालक:</b> {OWNER_CLICKABLE_LINK}\n"
                     f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
                 ),
@@ -1657,23 +1869,31 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if re.match(r'^(\d+)(\s*,\s*\d+)*$', user_input) and cached_list:
         nums = [n.strip() for n in user_input.split(',')]
         sel_key = f"trending_{get_ist_now().strftime('%Y%m%d')}_{'_'.join(nums)}"
-        arch_data = get_archive_by_key(sel_key)
+        arch_data = await asyncio.to_thread(get_archive_by_key, sel_key)
 
         if arch_data:
             topic, html_content = arch_data
         else:
             wait_m = await msg.reply_text(
-                f"⏳ <b>कृपया लगभग 2 मिनट का इंतजार कीजिए।</b>\n{OWNER_CLICKABLE_LINK} डेस्क द्वारा चुने गए ट्रेंडिंग मुद्दे ({', '.join(nums)}) का 360° विश्लेषण किया जा रहा है...",
+                f"⏳ <b>कृपया लगभग 2 से 4 मिनट का धैर्यपूर्वक इंतजार कीजिए।</b>\n{OWNER_CLICKABLE_LINK} डेस्क द्वारा चुने गए ट्रेंडिंग मुद्दे ({', '.join(nums)}) का गहन 360° विश्लेषण किया जा रहा है...",
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True
             )
             raw_trend = "\n".join(cached_list)
-            prompt = f"सूची में से क्रमांक {', '.join(nums)} पर मौजूद मुद्दों का UPSC हेतु 360° विश्लेषण स्रोत टैग, सिलेबस मैपिंग व PYQ संदर्भ सहित तैयार करें:\n{raw_trend}\nकेवल हिंदी में लिखें।"
+            prompt = f"""
+सूची में से क्रमांक {', '.join(nums)} पर मौजूद मुद्दों का UPSC CSE हेतु अत्यंत गहन 360° विश्लेषण तैयार करें:
+{raw_trend}
+
+अनिवार्य नियम:
+- मुख्य हेडिंग `## UPSC चयनित ट्रेंडिंग मुद्दे 360° विश्लेषण` तथा प्रत्येक मुद्दे के लिए `### मुद्दा X: शीर्षक` का प्रयोग करें।
+- प्रत्येक मुद्दे में `[GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, अधिकृत स्रोत टैग, वास्तविक वर्ष व अंक सहित पूरा PYQ प्रश्न, 2-कॉलम तुलनात्मक सारणी व मेन्स उत्तर-ढांचा शामिल करें।
+- केवल शुद्ध एवं गंभीर हिंदी में लिखें।
+"""
             try:
                 ai_text = await asyncio.to_thread(call_gemini_safely, prompt)
                 topic = f"UPSC Trending Topics {', '.join(nums)} — {today}"
                 html_content = build_standalone_master_html(topic, ai_text, date_str=today, is_trending=True)
-                save_to_archive("trending", topic, html_content, sel_key)
+                await asyncio.to_thread(save_to_archive, "trending", topic, html_content, sel_key)
                 await wait_m.delete()
             except Exception as e:
                 await wait_m.edit_text(f"❌ त्रुटि: {e}")
@@ -1688,7 +1908,8 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                 filename=filename,
                 caption=(
                     f"📄 <b>ट्रेंडिंग चयनित मुद्दे:</b> {', '.join(nums)} ({today})\n"
-                    f"📰 <b>स्रोत:</b> The Hindu | Indian Express | PIB\n"
+                    f"📰 <b>अधिकृत स्रोत एवं मानक:</b> Vision IAS | Drishti IAS | The Hindu | Indian Express | PIB\n"
+                    f"🎯 <b>विशेष:</b> आधिकारिक सिलेबस एवं वर्ष-सहित PYQ टैगिंग शामिल\n"
                     f"👤 <b>संचालक:</b> {OWNER_CLICKABLE_LINK}\n"
                     f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
                 ),
@@ -1703,9 +1924,9 @@ async def handle_direct_pdf_upload(update: Update, context: ContextTypes.DEFAULT
     msg = update.message
     doc = msg.document
     user_id = update.effective_user.id
-    register_user(user_id, update.effective_user.username, update.effective_user.first_name)
+    await asyncio.to_thread(register_user, user_id, update.effective_user.username, update.effective_user.first_name)
 
-    if not is_authorized(user_id):
+    if not await asyncio.to_thread(is_authorized, user_id):
         user_link = get_tg_user_link(user_id, update.effective_user.first_name or "साथी")
         await msg.reply_text(
             f"⛔ <b>एक्सेस अस्वीकृत {user_link}:</b> PDF प्रोसेसिंग केवल प्रीमियम सदस्यों के लिए उपलब्ध है।\n\n"
@@ -1720,7 +1941,11 @@ async def handle_direct_pdf_upload(update: Update, context: ContextTypes.DEFAULT
     if not doc or not doc.file_name.lower().endswith(".pdf"):
         return
 
-    wait_m = await msg.reply_text("📥 [■■■■□□□□□□] 40% PDF सामग्री निकाली जा रही है व UPSC 360° नोट्स तैयार किए जा रहे हैं...", parse_mode=ParseMode.HTML)
+    wait_m = await msg.reply_text(
+        "📥 [■■■■□□□□□□] 40% PDF सामग्री निकाली जा रही है व UPSC 360° नोट्स तैयार किए जा रहे हैं...\n"
+        "<i>(कृपया लगभग 2 से 3 मिनट धैर्यपूर्वक प्रतीक्षा करें)</i>",
+        parse_mode=ParseMode.HTML
+    )
     try:
         f_obj = await doc.get_file()
         f_bytes = await f_obj.download_as_bytearray()
@@ -1733,7 +1958,15 @@ async def handle_direct_pdf_upload(update: Update, context: ContextTypes.DEFAULT
                 pdf_text += t + "\n"
 
         clean_title = doc.file_name.replace(".pdf", "")[:35]
-        prompt = f"नीचे दी गई PDF सामग्री का UPSC सिविल सेवा स्तर पर 360° अध्ययन नोट्स स्रोत टैगिंग, PYQ संदर्भ, शुद्ध HTML सारणी व मेन्स फ्रेमवर्क सहित तैयार करें:\n{pdf_text[:4500]}\nकेवल हिंदी भाषा का प्रयोग करें।"
+        prompt = f"""
+नीचे दी गई PDF सामग्री का UPSC सिविल सेवा स्तर (Vision IAS एवं Drishti IAS मानक) पर अत्यंत गहन 360° अध्ययन नोट्स तैयार करें:
+{pdf_text[:4500]}
+
+अनिवार्य नियम:
+- मुख्य हेडिंग `## {clean_title} — 360° UPSC अध्ययन नोट्स` और खंड हेडिंग्स `###` का प्रयोग करें ताकि नेविगेशन बार पूरा बने।
+- प्रत्येक मुख्य बिंदु पर `[GS पेपर | आधिकारिक सिलेबस माइक्रो-टॉपिक]`, वास्तविक वर्ष व अंक सहित संबंधित UPSC PYQ संदर्भ, तुलनात्मक सारणी और 15-अंक का मेन्स उत्तर फ्रेमवर्क शामिल करें।
+- केवल शुद्ध एवं गंभीर हिंदी भाषा का प्रयोग करें।
+"""
         ai_notes = await asyncio.to_thread(call_gemini_safely, prompt)
         html_out = build_standalone_master_html(clean_title, ai_notes)
 
@@ -1745,7 +1978,12 @@ async def handle_direct_pdf_upload(update: Update, context: ContextTypes.DEFAULT
             await msg.reply_document(
                 document=send_doc,
                 filename=out_fname,
-                caption=f"📄 <b>PDF से जनरेटेड HTML नोट्स:</b> <code>{clean_title}</code>\n👤 <b>संकलनकर्ता:</b> {OWNER_CLICKABLE_LINK}\n📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>",
+                caption=(
+                    f"📄 <b>PDF से जनरेटेड HTML नोट्स:</b> <code>{clean_title}</code>\n"
+                    f"🏆 <b>मानक प्रारूप:</b> Vision IAS | Drishti IAS 360° विश्लेषण (सिलेबस व PYQ टैग सहित)\n"
+                    f"👤 <b>संकलनकर्ता:</b> {OWNER_CLICKABLE_LINK}\n"
+                    f"📢 <b>ग्रुप:</b> <a href='{CHANNEL_LINK}'>{CHANNEL_NAME}</a>"
+                ),
                 parse_mode=ParseMode.HTML
             )
         await wait_m.delete()
@@ -1764,7 +2002,7 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     if msg.reply_to_message:
         target_msg = msg.reply_to_message
-        all_uids = get_all_user_ids()
+        all_uids = await asyncio.to_thread(get_all_user_ids)
         status_m = await msg.reply_text(f"⏳ स्वाइप संदेश का डायरेक्ट ब्रॉडकास्ट जारी (कुल: {len(all_uids)} छात्र)...")
         
         succ = 0
@@ -1809,7 +2047,7 @@ async def execute_broadcast_step1(update: Update, context: ContextTypes.DEFAULT_
         return ConversationHandler.END
 
     b_msg = update.message
-    all_uids = get_all_user_ids()
+    all_uids = await asyncio.to_thread(get_all_user_ids)
     status_m = await update.message.reply_text(f"⏳ ब्रॉडकास्ट भेजा जा रहा है (कुल: {len(all_uids)} छात्र)...")
 
     succ = 0
@@ -1872,7 +2110,7 @@ async def add_user_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         t_uid = int(context.args[0])
         days = int(context.args[1])
-        add_vip_user(t_uid, days)
+        await asyncio.to_thread(add_vip_user, t_uid, days)
         expiry_dt = get_ist_now() + timedelta(days=days)
         exp_formatted = expiry_dt.strftime('%d %B %Y, %I:%M %p')
         user_link = get_tg_user_link(t_uid, str(t_uid))
@@ -1924,7 +2162,7 @@ async def remove_user_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         t_uid = int(context.args[0])
-        remove_vip_user(t_uid)
+        await asyncio.to_thread(remove_vip_user, t_uid)
         user_link = get_tg_user_link(t_uid, str(t_uid))
         await update.message.reply_text(f"🚫 छात्र {user_link} का एक्सेस रद्द कर दिया गया है।", parse_mode=ParseMode.HTML)
     except Exception as e:
@@ -1941,7 +2179,7 @@ async def info_user_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         t_uid = int(context.args[0])
-        user_row, daf_row = get_user_full_info(t_uid)
+        user_row, daf_row = await asyncio.to_thread(get_user_full_info, t_uid)
         
         if not user_row:
             await update.message.reply_text(f"❌ इस आईडी (<code>{t_uid}</code>) का कोई सदस्य बॉट में पंजीकृत नहीं है।", parse_mode=ParseMode.HTML)
@@ -1995,7 +2233,7 @@ async def list_users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⛔ यह कमांड केवल मुख्य व्यवस्थापक के लिए आरक्षित है।")
         return
         
-    rows = get_all_users_detailed()
+    rows = await asyncio.to_thread(get_all_users_detailed)
     if not rows:
         await update.message.reply_text("⚠️ डेटाबेस में वर्तमान में कोई पंजीकृत छात्र मौजूद नहीं है।", parse_mode=ParseMode.HTML)
         return
@@ -2040,7 +2278,7 @@ async def clear_cache_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⛔ यह कमांड केवल एडमिन के लिए है।")
         return
     
-    clear_archive_by_key()
+    await asyncio.to_thread(clear_archive_by_key)
     await update.message.reply_text("🧹 <b>सफल:</b> पुराना सारा अधूरा कैश और फ़ाइलें साफ़ कर दी गई हैं! अब से सभी फ़ाइलें नई 360° मैगज़ीन गुणवत्ता के साथ सेव होंगी।", parse_mode=ParseMode.HTML)
 
 # ================= ADMIN DIRECT REPLIES =================
@@ -2089,7 +2327,7 @@ async def handle_admin_reply_or_direct_send(update: Update, context: ContextType
 # ================= OWNER FEEDBACK & GLOBAL CANCEL =================
 async def contact_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
-    register_user(user.id, user.username, user.first_name)
+    await asyncio.to_thread(register_user, user.id, user.username, user.first_name)
     user_link = get_tg_user_link(user.id, user.first_name or "साथी")
     CONTACT_SESSIONS[user.id] = time.time()
     await update.message.reply_text(
@@ -2145,10 +2383,35 @@ async def global_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     await update.message.reply_text("🛑 प्रक्रिया निरस्त कर दी गई।", reply_markup=ReplyKeyboardRemove(), parse_mode=ParseMode.HTML)
     return ConversationHandler.END
 
-# ================= BACKGROUND SERVER =================
+# ================= BACKGROUND SERVER (फास्ट पिंग व 24/7 एक्टिव) =================
+async def _handle_health_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        await asyncio.wait_for(reader.read(1024), timeout=2.0)
+    except Exception:
+        pass
+    try:
+        body = b"UPSC Study Desk Live 24/7"
+        response = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+            b"Connection: close\r\n\r\n"
+            + body
+        )
+        writer.write(response)
+        await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+
 async def run_server():
     server = await asyncio.start_server(
-        lambda r, w: (w.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nUPSC Study Desk Live 24/7"), w.close()),
+        _handle_health_client,
         "0.0.0.0",
         int(os.environ.get("PORT", 8080))
     )
@@ -2260,7 +2523,7 @@ async def main():
 
     await bot_app.initialize()
     await bot_app.start()
-    await bot_app.updater.start_polling()
+    await bot_app.updater.start_polling(drop_pending_updates=True)
 
     while True:
         await asyncio.sleep(3600)
